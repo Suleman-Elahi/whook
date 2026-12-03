@@ -1,60 +1,70 @@
-console.log('Initializing WebSocket connection...');
 let ws = null;
-let reconnectInterval = null;
+let reconnectTimer = null;
+let reconnectDelay = 2000;
+let socketClosedAuth = false;
 let currentRequestData = null;
+let requestAbort = null;
+
+function scheduleReconnect() {
+    if (reconnectTimer || socketClosedAuth) return;
+    reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+        connectWebSocket();
+    }, reconnectDelay);
+}
 
 function connectWebSocket() {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${window.location.host}/ws`;
-    
-    console.log('Connecting to:', wsUrl);
+
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
     ws = new WebSocket(wsUrl);
-    
+
     ws.onopen = function() {
-        console.log('WebSocket Connected!');
-        if (reconnectInterval) {
-            clearInterval(reconnectInterval);
-            reconnectInterval = null;
-        }
+        reconnectDelay = 2000;
     };
-    
-    ws.onerror = function(error) {
-        console.error('WebSocket Error:', error);
-    };
-    
+
     ws.onclose = function(event) {
-        console.log('WebSocket Disconnected:', event.code, event.reason);
-        if (!reconnectInterval) {
-            reconnectInterval = setInterval(() => {
-                console.log('Attempting to reconnect...');
-                connectWebSocket();
-            }, 2000);
+        if (event.code === 4401 || event.code === 4403) {
+            socketClosedAuth = true;
+            return;
         }
+        scheduleReconnect();
     };
-    
+
     ws.onmessage = function(event) {
-        console.log('WebSocket message received:', event.data);
         try {
             const data = JSON.parse(event.data);
-            
+
             if (data.type === 'new_webhook_request') {
-                console.log('Received new_webhook_request event:', data);
-                
                 const webhookId = document.body.dataset.webhookId;
                 const receivedId = String(data.webhook_id);
-                console.log('Current webhook ID:', webhookId, 'Received webhook ID:', receivedId);
-                
+
                 if (receivedId === webhookId) {
-                    console.log('New request for current webhook, adding to list...');
                     addNewRequestToList(data);
-                } else {
-                    console.log('Request is for a different webhook, ignoring...');
                 }
             }
         } catch (e) {
             console.error('Error parsing WebSocket message:', e);
         }
     };
+}
+
+function statusBadge(data) {
+    if (data.forward_ok === true) {
+        return `<sl-badge variant="success" size="small" class="status-badge">${escapeHtml(String(data.status_code || 'Forwarded'))}</sl-badge>`;
+    }
+    if (data.forward_ok === false) {
+        return `<sl-badge variant="danger" size="small" class="status-badge">${escapeHtml(String(data.status_code || 'Failed'))}</sl-badge>`;
+    }
+    return `<sl-badge variant="neutral" size="small" class="status-badge">Received</sl-badge>`;
+}
+
+function filterKey(data) {
+    if (data.forward_ok === true) return 'ok';
+    if (data.forward_ok === false) return 'failed';
+    return 'received';
 }
 
 function addNewRequestToList(data) {
@@ -77,28 +87,31 @@ function addNewRequestToList(data) {
         hour12: false
     });
     
-    // Create new request item
+    // Create new request item (all dynamic text escaped via escapeHtml)
     const newItem = document.createElement('div');
     newItem.className = 'request-item';
     newItem.setAttribute('data-request-id', data.request_id);
-    newItem.setAttribute('data-status', '200');
+    newItem.setAttribute('data-status', filterKey(data));
+    if (data.timestamp) newItem.setAttribute('data-timestamp', data.timestamp);
     newItem.onclick = function() { showRequest(data.request_id); };
-    
+
     const bodySize = data.body_length || '--';
-    
+    const method = escapeHtml(data.method || 'POST');
+
     newItem.innerHTML = `
         <div class="request-header">
-            <sl-badge variant="primary" size="small">POST</sl-badge>
-            <sl-badge variant="success" size="small" class="status-badge">200 OK</sl-badge>
-            <span class="request-time">${timeStr}</span>
+            <sl-badge variant="primary" size="small">${method}</sl-badge>
+            ${statusBadge(data)}
+            <span class="request-time">${escapeHtml(timeStr)}</span>
         </div>
-        <div class="request-path">/${data.webhook_url}</div>
+        <div class="request-path">/${escapeHtml(data.webhook_url || '')}</div>
         <div class="request-meta">
             <span class="meta-item">
                 <sl-icon name="hdd"></sl-icon>
-                ${bodySize} bytes
+                ${escapeHtml(String(bodySize))} bytes
             </span>
-            <sl-icon-button name="trash" label="Delete" class="delete-request-btn" onclick="event.stopPropagation(); deleteRequest(${data.request_id})"></sl-icon-button>
+            ${data.transform_error ? '<sl-badge variant="warning" size="small">transform error</sl-badge>' : ''}
+            <sl-icon-button name="trash" label="Delete" class="delete-request-btn" onclick="event.stopPropagation(); deleteRequest(${Number(data.request_id)})"></sl-icon-button>
         </div>
     `;
     
@@ -195,27 +208,29 @@ function loadMoreRequests() {
                 const newItem = document.createElement('div');
                 newItem.className = 'request-item';
                 newItem.setAttribute('data-request-id', req.id);
-                newItem.setAttribute('data-status', '200');
+                newItem.setAttribute('data-status', filterKey(req));
+                if (req.timestamp) newItem.setAttribute('data-timestamp', req.timestamp);
                 newItem.onclick = function() { showRequest(req.id); };
-                
+
                 const dateTimeStr = req.timestamp ? formatLocalDateTime(req.timestamp) : 'Unknown';
-                
+
                 newItem.innerHTML = `
                     <div class="request-header">
-                        <sl-badge variant="primary" size="small">POST</sl-badge>
-                        <sl-badge variant="success" size="small" class="status-badge">200 OK</sl-badge>
-                        <span class="request-time">${dateTimeStr}</span>
+                        <sl-badge variant="primary" size="small">${escapeHtml(req.method || 'POST')}</sl-badge>
+                        ${statusBadge(req)}
+                        <span class="request-time">${escapeHtml(dateTimeStr)}</span>
                     </div>
-                    <div class="request-path">/${webhookUrl}</div>
+                    <div class="request-path">/${escapeHtml(webhookUrl)}</div>
                     <div class="request-meta">
                         <span class="meta-item">
                             <sl-icon name="hdd"></sl-icon>
-                            ${req.body_length} bytes
+                            ${escapeHtml(String(req.body_length))} bytes
                         </span>
-                        <sl-icon-button name="trash" label="Delete" class="delete-request-btn" onclick="event.stopPropagation(); deleteRequest(${req.id})"></sl-icon-button>
+                        ${req.transform_error ? '<sl-badge variant="warning" size="small">transform error</sl-badge>' : ''}
+                        <sl-icon-button name="trash" label="Delete" class="delete-request-btn" onclick="event.stopPropagation(); deleteRequest(${Number(req.id)})"></sl-icon-button>
                     </div>
                 `;
-                
+
                 requestList.insertBefore(newItem, loadMoreContainer);
             });
             
@@ -256,35 +271,44 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 });
 
-// Show request details
+// Show request details (AbortController: rapid clicks can't overwrite newer selections)
 function showRequest(requestId) {
     // Remove active class from all items
     document.querySelectorAll('.request-item').forEach(item => {
         item.classList.remove('active');
     });
-    
+
     // Add active class to clicked item
     const clickedItem = document.querySelector(`[data-request-id="${requestId}"]`);
     if (clickedItem) {
         clickedItem.classList.add('active');
     }
-    
-    fetch(`/webhook/request/${requestId}`)
+
+    if (requestAbort) requestAbort.abort();
+    requestAbort = new AbortController();
+
+    fetch(`/webhook/request/${requestId}`, { signal: requestAbort.signal })
         .then(response => response.json())
         .then(data => {
             currentRequestData = data;
             updateRequestDetails(data);
         })
         .catch(error => {
+            if (error.name === 'AbortError') return;
             console.error('Error fetching request:', error);
         });
 }
 
 function updateRequestDetails(data) {
-    console.log('Updating request details:', data);
-    
-    // Update stats bar
-    document.getElementById('status-code').textContent = '200 OK';
+    // Update stats bar with the REAL recorded outcome (never faked)
+    const statusEl = document.getElementById('status-code');
+    if (data.forward_ok === true) {
+        statusEl.textContent = data.status_code ? `${data.status_code} Forwarded` : 'Forwarded';
+    } else if (data.forward_ok === false) {
+        statusEl.textContent = data.status_code ? `${data.status_code} Failed` : 'Forward failed';
+    } else {
+        statusEl.textContent = 'Received';
+    }
     
     // Convert timestamp to local time
     let displayTimestamp = data.timestamp || 'N/A';
@@ -301,8 +325,20 @@ function updateRequestDetails(data) {
         });
     }
     document.getElementById('timestamp').textContent = displayTimestamp;
-    document.getElementById('response-time').textContent = '245ms';
-    document.getElementById('size').textContent = `${data.body.length} bytes`;
+    document.getElementById('response-time').textContent = data.response_ms != null ? `${data.response_ms}ms` : '--ms';
+    document.getElementById('size').textContent = `${(data.body || '').length} bytes`;
+
+    // Surface transform problems instead of silently showing the raw body
+    const banner = document.getElementById('transform-error-banner');
+    if (banner) {
+        if (data.transform_error) {
+            document.getElementById('transform-error-text').textContent =
+                `Transform issue: ${data.transform_error} — showing original body.`;
+            banner.style.display = '';
+        } else {
+            banner.style.display = 'none';
+        }
+    }
     
     // Update Body tab
     updateBodyTab(data.body);
@@ -411,29 +447,35 @@ function updateHeadersTab(headers) {
 }
 
 function highlightJSON(element) {
-    let html = element.textContent;
-    
-    // Highlight keys
-    html = html.replace(/"([^"]+)":/g, '<span class="json-key">"$1"</span>:');
-    
-    // Highlight strings
-    html = html.replace(/: "([^"]*)"/g, ': <span class="json-string">"$1"</span>');
-    
-    // Highlight numbers
-    html = html.replace(/: (\d+\.?\d*)/g, ': <span class="json-number">$1</span>');
-    
-    // Highlight booleans
-    html = html.replace(/: (true|false)/g, ': <span class="json-boolean">$1</span>');
-    
-    // Highlight null
-    html = html.replace(/: (null)/g, ': <span class="json-null">$1</span>');
-    
-    element.innerHTML = html;
+    // SEC-02: escape first, highlight second. Never innerHTML raw webhook content.
+    // Operates on escaped text: quotes appear as &quot; — decode spans back after.
+    const src = element.textContent;
+    const parts = [];
+    const token = (cls, text) => {
+        parts.push(`<span class="${cls}">${escapeHtml(text)}</span>`);
+        return `\u0000${parts.length - 1}\u0000`;
+    };
+    let code = src.replace(/("(?:[^"\\]|\\.)*")(\s*:)?/g, (m, str, colon) => {
+        try {
+            const val = JSON.parse(str);
+            if (colon) return token('json-key', str) + colon;
+            if (typeof val === 'string') return token('json-string', str);
+            return escapeHtml(str);
+        } catch {
+            return escapeHtml(m);
+        }
+    });
+    code = escapeHtml(code)
+        .replace(/: (\u0000\d+\u0000|\d+\.?\d*)/g, ': <span class="json-number">$1</span>')
+        .replace(/: (true|false)/g, ': <span class="json-boolean">$1</span>')
+        .replace(/: (null)/g, ': <span class="json-null">$1</span>');
+    code = code.replace(/\u0000(\d+)\u0000/g, (m, i) => parts[Number(i)] || m);
+    element.innerHTML = code;
 }
 
 function escapeHtml(text) {
     const div = document.createElement('div');
-    div.textContent = text;
+    div.textContent = text == null ? '' : String(text);
     return div.innerHTML;
 }
 
@@ -490,76 +532,57 @@ function applyFilters() {
     
     items.forEach(item => {
         let showItem = true;
-        
-        // Status filter
+
+        // Forwarding-outcome filter (values: ok | failed | received)
         if (statusValue) {
             const itemStatus = item.getAttribute('data-status');
-            console.log('Item status:', itemStatus, 'Filter:', statusValue);
             if (itemStatus !== statusValue) {
                 showItem = false;
             }
         }
-        
-        // Date filter
+
+        // Date filter — uses the ISO timestamp in data-timestamp (falls back to visible text)
         if (dateValue && showItem) {
-            const timeText = item.querySelector('.request-time')?.textContent;
+            const iso = item.getAttribute('data-timestamp');
             const now = new Date();
-            
-            // Parse the timestamp
-            if (timeText && timeText !== 'Just now') {
-                // This is a simplified date filter
-                // In production, you'd want to parse the actual timestamp properly
-                const today = now.toDateString();
-                
-                switch(dateValue) {
+            const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+
+            const ts = iso ? new Date(iso) : null;
+            if (ts && !isNaN(ts)) {
+                switch (dateValue) {
                     case 'today':
-                        // Show only today's requests
-                        if (!timeText.includes(now.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }))) {
-                            showItem = false;
-                        }
+                        if (ts < startOfToday) showItem = false;
                         break;
-                    case 'yesterday':
-                        const yesterday = new Date(now);
-                        yesterday.setDate(yesterday.getDate() - 1);
-                        if (!timeText.includes(yesterday.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }))) {
-                            showItem = false;
-                        }
+                    case 'yesterday': {
+                        const startOfYesterday = new Date(startOfToday);
+                        startOfYesterday.setDate(startOfYesterday.getDate() - 1);
+                        if (ts < startOfYesterday || ts >= startOfToday) showItem = false;
                         break;
+                    }
                     case 'week':
+                        if (ts < startOfToday.getTime() - 7 * 864e5) showItem = false;
+                        break;
                     case 'month':
-                        // For week and month, show all for now
-                        // In production, you'd parse and compare actual dates
+                        if (ts < startOfToday.getTime() - 30 * 864e5) showItem = false;
                         break;
                 }
             }
         }
-        
+
         item.style.display = showItem ? '' : 'none';
     });
 }
 
 if (statusFilter) {
-    statusFilter.addEventListener('sl-change', (e) => {
-        console.log('Status filter changed:', e.target.value);
-        applyFilters();
-    });
-    
-    statusFilter.addEventListener('sl-clear', () => {
-        console.log('Status filter cleared');
-        applyFilters();
-    });
+    statusFilter.addEventListener('sl-change', applyFilters);
+
+    statusFilter.addEventListener('sl-clear', applyFilters);
 }
 
 if (dateFilter) {
-    dateFilter.addEventListener('sl-change', (e) => {
-        console.log('Date filter changed:', e.target.value);
-        applyFilters();
-    });
-    
-    dateFilter.addEventListener('sl-clear', () => {
-        console.log('Date filter cleared');
-        applyFilters();
-    });
+    dateFilter.addEventListener('sl-change', applyFilters);
+
+    dateFilter.addEventListener('sl-clear', applyFilters);
 }
 
 // Delete all functionality

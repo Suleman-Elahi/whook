@@ -46,12 +46,10 @@
             </div>
             
             <div class="filter-controls">
-                <sl-select placeholder="Status Code" size="small" clearable id="status-filter">
-                    <sl-option value="200">200 OK</sl-option>
-                    <sl-option value="201">201 Created</sl-option>
-                    <sl-option value="400">400 Bad Request</sl-option>
-                    <sl-option value="404">404 Not Found</sl-option>
-                    <sl-option value="500">500 Server Error</sl-option>
+                <sl-select placeholder="Forwarding" size="small" clearable id="status-filter">
+                    <sl-option value="ok">Forwarded OK</sl-option>
+                    <sl-option value="failed">Forward failed</sl-option>
+                    <sl-option value="received">Received (no destinations)</sl-option>
                 </sl-select>
                 
                 <sl-select placeholder="Date Range" size="small" clearable id="date-filter">
@@ -65,18 +63,27 @@
             <div class="requests-list" id="request-list">
                 {% if requests %}
                     {% for req in requests %}
-                    <div class="request-item" data-request-id="{{ req.id }}" data-status="200" onclick="showRequest({{ req.id }})">
+                    <div class="request-item" data-request-id="{{ req.id }}" data-status="{{ req.status_code or '' }}" data-timestamp="{{ req.timestamp_z or '' }}" onclick="showRequest({{ req.id }})">
                         <div class="request-header">
-                            <sl-badge variant="primary" size="small">POST</sl-badge>
-                            <sl-badge variant="success" size="small" class="status-badge">200 OK</sl-badge>
-                            <span class="request-time" {% if req.timestamp %}data-utc="{{ req.timestamp.isoformat() }}Z"{% endif %}>{{ req.timestamp.strftime('%b %d, %H:%M:%S') if req.timestamp else 'Just now' }}</span>
+                            <sl-badge variant="primary" size="small">{{ req.method or 'POST' }}</sl-badge>
+                            {% if req.forward_ok is true %}
+                            <sl-badge variant="success" size="small" class="status-badge">{% if req.status_code %}{{ req.status_code }} OK{% else %}Forwarded{% endif %}</sl-badge>
+                            {% elif req.forward_ok is false %}
+                            <sl-badge variant="danger" size="small" class="status-badge">{% if req.status_code %}{{ req.status_code }} Failed{% else %}Failed{% endif %}</sl-badge>
+                            {% else %}
+                            <sl-badge variant="neutral" size="small" class="status-badge">Received</sl-badge>
+                            {% endif %}
+                            <span class="request-time" {% if req.timestamp_z %}data-utc="{{ req.timestamp_z }}"{% endif %}>{{ req.timestamp.strftime('%b %d, %H:%M:%S') if req.timestamp else 'Just now' }}</span>
                         </div>
                         <div class="request-path">/{{ webhook.url }}</div>
                         <div class="request-meta">
                             <span class="meta-item">
                                 <sl-icon name="hdd"></sl-icon>
-                                {{ req.body|length }} bytes
+                                {{ req.body_len }} bytes
                             </span>
+                            {% if req.transform_error %}
+                            <sl-badge variant="warning" size="small" title="{{ req.transform_error }}">transform error</sl-badge>
+                            {% endif %}
                             <sl-icon-button name="trash" label="Delete" class="delete-request-btn" onclick="event.stopPropagation(); deleteRequest({{ req.id }})"></sl-icon-button>
                         </div>
                     </div>
@@ -109,14 +116,15 @@
             </div>
 
             <div class="endpoint-full-url">
-                <code>{{ request.url.scheme }}://{{ request.url.netloc }}/{{ webhook.url }}</code>
-                <sl-copy-button value="{{ request.url.scheme }}://{{ request.url.netloc }}/{{ webhook.url }}"></sl-copy-button>
+                {% set full_url = request.base_url ~ webhook.url %}
+                <code>{{ full_url }}</code>
+                <sl-copy-button value="{{ full_url }}"></sl-copy-button>
             </div>
 
             <div class="stats-bar">
                 <div class="stat-item">
                     <sl-icon name="check-circle" style="color: #10b981;"></sl-icon>
-                    <span class="stat-value" id="status-code">200 OK</span>
+                    <span class="stat-value" id="status-code">Select a request</span>
                 </div>
                 <div class="stat-item">
                     <sl-icon name="clock"></sl-icon>
@@ -130,6 +138,10 @@
                     <sl-icon name="hdd"></sl-icon>
                     <span class="stat-value" id="size">-- bytes</span>
                 </div>
+            </div>
+            <div class="transform-error-banner" id="transform-error-banner" style="display: none;">
+                <sl-icon name="exclamation-triangle"></sl-icon>
+                <span id="transform-error-text"></span>
             </div>
 
             <!-- Tabs with Copy cURL button -->

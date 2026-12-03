@@ -41,8 +41,15 @@ async def auth_callback(request: Request):
     try:
         token = await oauth.google.authorize_access_token(request)
         user_info = token.get('userinfo')
-        
         if not user_info:
+            # Fallback: fetch userinfo explicitly (some providers omit it from the token)
+            try:
+                resp = await oauth.google.get('userinfo', token=token)
+                user_info = resp.json()
+            except Exception:
+                user_info = None
+
+        if not user_info or not user_info.get('email') or not user_info.get('sub'):
             raise HTTPException(status_code=400, detail="Failed to get user info")
         
         # Get or create user (returns dict)

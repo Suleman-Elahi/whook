@@ -62,20 +62,27 @@
         </div>
         <div class="stat-card">
             <div class="stat-label">TOTAL REQUESTS (24h)</div>
-            <div class="stat-value stat-primary">{{ webhooks|sum(attribute='request_count') }}</div>
+            <div class="stat-value stat-primary">{{ total_24h }}</div>
         </div>
         <div class="stat-card">
             <div class="stat-label">AVG SUCCESS RATE</div>
-            <div class="stat-value stat-purple">100%</div>
+            {% set rated = webhooks|selectattr('success_rate', 'ne', none)|list %}
+            {% if rated %}
+            <div class="stat-value stat-purple">{{ ((rated|sum(attribute='success_rate')) / (rated|length))|round|int }}%</div>
+            {% else %}
+            <div class="stat-value stat-purple">—</div>
+            {% endif %}
         </div>
     </div>
 
     <!-- Main Content -->
     <main class="main-content">
         <div class="content-header">
-            <sl-input class="search-input" placeholder="Search webhooks..." size="medium" clearable>
-                <sl-icon name="search" slot="prefix"></sl-icon>
-            </sl-input>
+            <form method="get" action="/" class="search-form">
+                <sl-input class="search-input" name="q" value="{{ q or '' }}" placeholder="Search webhooks..." size="medium" clearable>
+                    <sl-icon name="search" slot="prefix"></sl-icon>
+                </sl-input>
+            </form>
         </div>
 
         <!-- Webhooks List -->
@@ -98,7 +105,7 @@
                             </div>
                             <div class="webhook-url-row">
                                 <code class="webhook-path">/{{ webhook.url }}</code>
-                                <sl-icon-button name="clipboard" label="Copy" class="copy-url-btn" data-url="{{ request.url.scheme }}://{{ request.url.netloc }}/{{ webhook.url }}"></sl-icon-button>
+                                <sl-copy-button value="{{ request.base_url }}{{ webhook.url }}"></sl-copy-button>
                             </div>
                         </div>
                         <div class="webhook-actions">
@@ -124,7 +131,7 @@
                         </div>
                         <div class="webhook-stat">
                             <sl-icon name="check-circle"></sl-icon>
-                            <span>Success rate: <strong class="success-rate">100%</strong></span>
+                            <span>Success rate: <strong class="success-rate">{% if webhook.success_rate is not none %}{{ webhook.success_rate }}%{% else %}—{% endif %}</strong></span>
                         </div>
                         <div class="webhook-stat">
                             <sl-icon name="bar-chart"></sl-icon>
@@ -150,9 +157,10 @@
     <!-- Create Webhook Dialog -->
     <sl-dialog label="Create New Webhook" class="create-dialog">
         <div class="dialog-content">
-            <sl-input id="webhook-name" label="Webhook Name" placeholder="e.g., Stripe Payments" required>
+            <sl-input id="webhook-name" label="Webhook Name" placeholder="e.g., Stripe Payments" required maxlength="100">
                 <sl-icon name="tag" slot="prefix"></sl-icon>
             </sl-input>
+            <div id="webhook-name-error" class="field-error" style="display: none;"></div>
             <div class="dialog-info">
                 <sl-icon name="info-circle"></sl-icon>
                 <span>A unique URL will be automatically generated for this webhook</span>
@@ -163,6 +171,7 @@
                     <code id="generated-url"></code>
                     <sl-copy-button id="copy-generated-url"></sl-copy-button>
                 </div>
+                <p class="url-hint">Copy this URL now — the dialog will stay open until you press Done.</p>
             </div>
         </div>
         <div slot="footer" class="dialog-footer">
@@ -170,6 +179,9 @@
             <sl-button variant="primary" size="medium" class="confirm-create">
                 <sl-icon slot="prefix" name="plus-lg"></sl-icon>
                 Create Webhook
+            </sl-button>
+            <sl-button variant="primary" size="medium" class="dialog-done" style="display: none;">
+                Done
             </sl-button>
         </div>
     </sl-dialog>

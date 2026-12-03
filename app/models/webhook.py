@@ -34,13 +34,19 @@ class Destination(Base):
 
 class WebhookRequest(Base):
     __tablename__ = "webhook_request"
-    
+
     id = Column(Integer, primary_key=True, index=True)
     webhook_id = Column(Integer, ForeignKey("webhook.id", ondelete="CASCADE"), nullable=False, index=True)
     headers = Column(Text, nullable=False)
     body = Column(Text, nullable=False)
     query_params = Column(Text, nullable=True)
     timestamp = Column(DateTime, default=datetime.utcnow, nullable=False, index=True)
+    # Intake + forwarding outcome (recorded by the worker; never faked in the UI)
+    method = Column(String(10), nullable=False, default="POST")
+    status_code = Column(Integer, nullable=True)
+    forward_ok = Column(Boolean, nullable=True)
+    response_ms = Column(Integer, nullable=True)
+    transform_error = Column(Text, nullable=True)
     webhook = relationship("Webhook", back_populates="requests")
     
     __table_args__ = (

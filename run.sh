@@ -1,4 +1,9 @@
 #!/bin/bash
+# Local-dev convenience only: runs the API server AND the RQ worker in one
+# container. This is intentionally NOT the production shape (see
+# docker-compose.yml, which runs separate `app` and `worker` services so PID 1,
+# signals, restarts, and scaling behave correctly).
+set -euo pipefail
 
 cleanup() {
     echo "Stopping services..."
@@ -12,10 +17,6 @@ trap cleanup SIGINT SIGTERM
 # Initialize database tables
 echo "Initializing database..."
 uv run python init_db.py
-if [ $? -ne 0 ]; then
-    echo "Database initialization failed!"
-    exit 1
-fi
 
 uv run python worker.py &
 WORKER_PID=$!

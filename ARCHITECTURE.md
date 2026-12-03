@@ -170,9 +170,11 @@ webhook = Webhook(
 - WebSocket connection management
 - Real-time updates
 - Redis pub/sub listener
+- Authenticated sockets: each connection is bound to the logged-in user's id and
+  events are delivered server-side only to the webhook owner (`send_to_user`)
 
 **Routes:**
-- `WS /ws` - WebSocket endpoint
+- `WS /ws` - WebSocket endpoint (requires login; closes with 4401 otherwise)
 
 ### 🔧 app/utils/
 
@@ -213,25 +215,25 @@ await manager.broadcast({"type": "update"})
 ```
 External Service
     ↓
-POST /{webhook_url}
+POST /{webhook_url}  (intake router, unauthenticated, rate-limited, body-capped)
     ↓
-webhooks.py: handle_webhook()
-    ↓
-Verify webhook exists
+Verify webhook exists + is active (paused → explicit {"status": "paused"})
     ↓
 Enqueue to Redis/RQ
     ↓
-Return 202 Accepted
+Return 202 Accepted (503 if the queue is unavailable, so senders retry)
     ↓
 worker.py: process_webhook_in_background()
     ↓
-Save to database
+Run transform in an isolated child process (5s timeout) → transform_error on failure
     ↓
-Publish to Redis pub/sub
+Forward synchronously to destinations (no credential headers, no redirects)
     ↓
-websocket.py: redis_listener()
+Save request row WITH the real outcome (status_code, forward_ok, response_ms)
     ↓
-Broadcast to WebSocket clients
+Publish to Redis pub/sub (includes owner user_id)
+    ↓
+websocket.py: redis_listener() → send_to_user(owner)
     ↓
 Frontend updates in real-time
 ```
@@ -325,7 +327,12 @@ CREATE TABLE webhook_request (
     webhook_id INTEGER REFERENCES webhook(id) ON DELETE CASCADE,
     headers TEXT NOT NULL,
     body TEXT NOT NULL,
-    timestamp TIMESTAMP DEFAULT NOW()
+    timestamp TIMESTAMP DEFAULT NOW(),
+    method VARCHAR(10) DEFAULT 'POST',
+    status_code INTEGER,      -- real forwarding outcome (NULL = no destinations)
+    forward_ok BOOLEAN,       -- NULL = not attempted
+    response_ms INTEGER,
+    transform_error TEXT      -- NULL = transform ok / no script
 );
 ```
 
@@ -412,28 +419,15 @@ def protected_route(request: Request):
 
 ## Testing
 
-### Running Tests
+### Manual load script
+
+`test_webhooks.py` is a manual load generator (send N requests, compare DB counts),
+not an automated suite. There is currently no pytest suite and no alembic
+migration history — `init_db.py` creates tables directly (`Base.metadata.create_all`)
+plus a small column backfill for existing databases.
 
 ```bash
-# Install test dependencies
-pip install pytest pytest-asyncio httpx
-
-# Run tests
-pytest tests/
-
-# Run with coverage
-pytest --cov=app tests/
-```
-
-### Test Structure
-
-```
-tests/
-├── __init__.py
-├── conftest.py              # Test fixtures
-├── test_auth.py             # Authentication tests
-├── test_webhooks.py         # Webhook tests
-└── test_models.py           # Model tests
+python test_webhooks.py http://localhost:5000/<path> 200 --threads 4
 ```
 
 ## Development Workflow
@@ -464,16 +458,9 @@ python worker.py
 
 ### 3. Database Migrations
 
-```bash
-# Create migration
-alembic revision --autogenerate -m "description"
-
-# Apply migration
-alembic upgrade head
-
-# Rollback
-alembic downgrade -1
-```
+There is no alembic history in this repo. Schema changes ship via
+`Base.metadata.create_all(bind=engine)` plus explicit backfills in `init_db.py`.
+Always re-run `python init_db.py` after pulling model changes.
 
 ## Deployment
 
@@ -527,9 +514,10 @@ logger.error("Error processing webhook", exc_info=True)
 ## Security
 
 ### Authentication
-- Session-based with secure cookies
+- Session-based with secure cookies (`SameSite=lax`)
 - Google OAuth 2.0
-- CSRF protection (built into Starlette)
+- CSRF tokens on the settings form; JSON APIs require `Content-Type: application/json`
+- WebSocket endpoint requires a logged-in session (4401 otherwise)
 
 ### Authorization
 - User ownership verification
@@ -545,11 +533,12 @@ logger.error("Error processing webhook", exc_info=True)
 ## Performance
 
 ### Optimizations
-- Connection pooling (20 base + 40 overflow)
+- Connection pooling (configurable via `DB_POOL_SIZE`/`DB_MAX_OVERFLOW`)
 - Composite indexes on frequently queried columns
-- Redis caching for hot data
-- Background job processing
-- Pagination on list endpoints
+- Single aggregate query for the dashboard (no N+1)
+- List queries defer the `body` column; detail fetch is separate
+- Background job processing (RQ + Redis)
+- 500-row cap on dashboard queries; pagination on request APIs
 
 ### Scaling
 - Horizontal: Add more workers

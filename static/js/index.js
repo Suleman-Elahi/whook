@@ -1,45 +1,45 @@
 console.log('Initializing WebSocket connection...');
+// Shared pattern: single reconnect timer with backoff; stops on auth close or logout.
 let ws = null;
-let reconnectInterval = null;
+let reconnectTimer = null;
+let reconnectDelay = 2000;
+let socketClosedAuth = false;
 let webhookToDelete = null;
+
+function scheduleReconnect(connectFn) {
+    if (reconnectTimer || socketClosedAuth) return;
+    reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        reconnectDelay = Math.min(reconnectDelay * 2, 30000);
+        connectFn();
+    }, reconnectDelay);
+}
 
 function connectWebSocket() {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${protocol}//${window.location.host}/ws`;
-    
-    console.log('Connecting to:', wsUrl);
+
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
     ws = new WebSocket(wsUrl);
-    
+
     ws.onopen = function() {
-        console.log('WebSocket Connected!');
-        if (reconnectInterval) {
-            clearInterval(reconnectInterval);
-            reconnectInterval = null;
-        }
+        reconnectDelay = 2000;
     };
-    
-    ws.onerror = function(error) {
-        console.error('WebSocket Error:', error);
-    };
-    
+
     ws.onclose = function(event) {
-        console.log('WebSocket Disconnected:', event.code, event.reason);
-        if (!reconnectInterval) {
-            reconnectInterval = setInterval(() => {
-                console.log('Attempting to reconnect...');
-                connectWebSocket();
-            }, 2000);
+        // 4401/4403 = not authenticated: reconnecting is pointless.
+        if (event.code === 4401 || event.code === 4403) {
+            socketClosedAuth = true;
+            return;
         }
+        scheduleReconnect(connectWebSocket);
     };
     
     ws.onmessage = function(event) {
-        console.log('WebSocket message received:', event.data);
         try {
             const data = JSON.parse(event.data);
             
             if (data.type === 'new_webhook_request') {
-                console.log('Received new_webhook_request event:', data);
-                
                 // Update the request count for the specific webhook
                 const webhookCard = document.querySelector(`[data-webhook-url="${data.webhook_url}"]`);
                 if (webhookCard) {
@@ -48,10 +48,6 @@ function connectWebSocket() {
                         const currentCount = parseInt(totalStat.textContent) || 0;
                         totalStat.textContent = currentCount + 1;
                     }
-                } else {
-                    // If we can't find the specific card, reload the page
-                    console.log('Reloading page to show new request...');
-                    location.reload();
                 }
             }
         } catch (e) {
@@ -102,6 +98,10 @@ document.addEventListener('DOMContentLoaded', function() {
         createDialog.show();
         document.getElementById('webhook-name').value = '';
         document.getElementById('webhook-url-preview').style.display = 'none';
+        document.querySelector('.confirm-create').style.display = '';
+        document.querySelector('.dialog-done').style.display = 'none';
+        const nameError = document.getElementById('webhook-name-error');
+        if (nameError) nameError.style.display = 'none';
     }
     
     if (createWebhookBtn) {
@@ -118,19 +118,34 @@ document.addEventListener('DOMContentLoaded', function() {
             createDialog.hide();
         });
     }
+
+    const doneBtn = document.querySelector('.dialog-done');
+    if (doneBtn) {
+        doneBtn.addEventListener('click', () => {
+            createDialog.hide();
+            location.reload();
+        });
+    }
     
     // Confirm create
     if (confirmCreateBtn) {
         confirmCreateBtn.addEventListener('click', () => {
-            const name = document.getElementById('webhook-name').value.trim();
-            
+            const nameInput = document.getElementById('webhook-name');
+            const name = nameInput.value.trim();
+            const nameError = document.getElementById('webhook-name-error');
+
             if (!name) {
-                alert('Please enter a webhook name');
+                if (nameError) {
+                    nameError.textContent = 'Please enter a webhook name';
+                    nameError.style.display = 'block';
+                }
+                nameInput.focus();
                 return;
             }
-            
+            if (nameError) nameError.style.display = 'none';
+
             confirmCreateBtn.loading = true;
-            
+
             fetch('/add_webhook', {
                 method: 'POST',
                 headers: {
@@ -138,30 +153,27 @@ document.addEventListener('DOMContentLoaded', function() {
                 },
                 body: JSON.stringify({ name })
             })
-            .then(response => response.json())
+            .then(async response => {
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(data.detail || 'Failed to create webhook');
+                return data;
+            })
             .then(data => {
-                // Show generated URL
+                // Show generated URL and keep the dialog open so it can be copied.
                 document.getElementById('generated-url').textContent = data.url;
-                document.getElementById('copy-generated-url').value = data.url;
+                document.getElementById('copy-generated-url').setAttribute('value', data.url);
                 document.getElementById('webhook-url-preview').style.display = 'block';
-                
-                // Update success message
+                document.querySelector('.confirm-create').style.display = 'none';
+                document.querySelector('.dialog-done').style.display = '';
                 document.getElementById('success-message').textContent = `Webhook "${data.name}" created successfully!`;
-                
-                // Close dialog and show success
-                setTimeout(() => {
-                    createDialog.hide();
-                    successAlert.toast();
-                    
-                    // Reload page after a short delay
-                    setTimeout(() => {
-                        location.reload();
-                    }, 1500);
-                }, 2000);
+                successAlert.toast();
             })
             .catch(error => {
                 console.error('Error creating webhook:', error);
-                alert('Failed to create webhook');
+                if (nameError) {
+                    nameError.textContent = error.message || 'Failed to create webhook';
+                    nameError.style.display = 'block';
+                }
             })
             .finally(() => {
                 confirmCreateBtn.loading = false;
@@ -211,11 +223,12 @@ document.addEventListener('DOMContentLoaded', function() {
                     deleteDialog.hide();
                     dangerAlert.toast();
                     webhookToDelete = null;
+                } else {
+                    console.error('Error deleting webhook:', response.status);
                 }
             })
             .catch(error => {
                 console.error('Error deleting webhook:', error);
-                alert('Failed to delete webhook');
             })
             .finally(() => {
                 confirmDeleteBtn.loading = false;
@@ -223,19 +236,19 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
     
-    // Toggle webhook status
+    // Toggle webhook status (idempotent: send the desired state)
     const toggles = document.querySelectorAll('.webhook-toggle');
     toggles.forEach(toggle => {
         toggle.addEventListener('sl-change', (e) => {
             const webhookUrl = toggle.dataset.webhookUrl;
             const isActive = e.target.checked;
-            
+
             fetch('/pause', {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json'
                 },
-                body: JSON.stringify({ url: webhookUrl })
+                body: JSON.stringify({ url: webhookUrl, active: isActive })
             })
             .then(response => response.json())
             .then(data => {
@@ -264,39 +277,7 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     });
     
-    // Copy URL buttons
-    const copyButtons = document.querySelectorAll('.copy-url-btn');
-    copyButtons.forEach(btn => {
-        btn.addEventListener('click', (e) => {
-            e.preventDefault();
-            const url = btn.dataset.url;
-            
-            navigator.clipboard.writeText(url).then(() => {
-                btn.name = 'check';
-                setTimeout(() => {
-                    btn.name = 'clipboard';
-                }, 2000);
-            });
-        });
-    });
-    
-    // Search functionality
-    const searchInput = document.querySelector('.search-input');
-    if (searchInput) {
-        searchInput.addEventListener('sl-input', (e) => {
-            const filter = e.target.value.toLowerCase();
-            const cards = document.querySelectorAll('.webhook-card');
-            
-            cards.forEach(card => {
-                const name = card.querySelector('.webhook-name').textContent.toLowerCase();
-                const path = card.querySelector('.webhook-path').textContent.toLowerCase();
-                
-                if (name.includes(filter) || path.includes(filter)) {
-                    card.style.display = '';
-                } else {
-                    card.style.display = 'none';
-                }
-            });
-        });
-    }
+    // sl-copy-button handles copying natively; no custom handler needed.
+
+    // Search is server-side (form GET with ?q=); no client-side filter needed.
 });
