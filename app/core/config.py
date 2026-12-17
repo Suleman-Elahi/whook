@@ -33,6 +33,12 @@ class Settings:
     FORWARD_TIMEOUT_SECONDS: int = int(os.getenv("FORWARD_TIMEOUT_SECONDS", "10"))
     TRANSFORM_TIMEOUT_SECONDS: int = int(os.getenv("TRANSFORM_TIMEOUT_SECONDS", "5"))
 
+    # Delivery retries (transient failures only: timeouts, 429, 5xx)
+    # Delays are exponential: base * 2^(attempt-1), capped, with up to 25% jitter.
+    FORWARD_MAX_ATTEMPTS: int = int(os.getenv("FORWARD_MAX_ATTEMPTS", "3"))
+    FORWARD_RETRY_BASE_DELAY: float = float(os.getenv("FORWARD_RETRY_BASE_DELAY", "1.0"))
+    FORWARD_RETRY_MAX_DELAY: float = float(os.getenv("FORWARD_RETRY_MAX_DELAY", "30"))
+
     # Security
     SECRET_KEY: str = os.getenv("SECRET_KEY", DEFAULT_SECRET_KEY)
 

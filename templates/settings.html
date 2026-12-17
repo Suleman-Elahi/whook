@@ -97,7 +97,8 @@
                         name="destination_urls"
                         placeholder="https://api.example.com/webhook, https://backup.example.com/webhook"
                         rows="4"
-                        help-text="Enter multiple URLs separated by commas. Each webhook will be forwarded to all destinations. Only public http(s) URLs are accepted.">{{ destinations }}</sl-textarea>
+                        help-text="Enter multiple URLs separated by commas. Each webhook will be forwarded to all destinations. Only public http(s) URLs are accepted."
+                        value="{{ destinations }}"></sl-textarea>
                     
                     <div class="info-box">
                         <sl-icon name="info-circle"></sl-icon>
@@ -123,7 +124,8 @@
                         name="transformation_script"
                         rows="20"
                         help-text="Define a 'transform(data)' function that takes the webhook payload and returns the transformed data. Runs with a 5s timeout; only the json module is available."
-                        class="code-editor">{{ saved_script or '' }}</sl-textarea>
+                        class="code-editor"
+                        value="{{ saved_script or '' }}"></sl-textarea>
                     
                     <sl-details summary="View Example Script" class="example-details">
                         <pre class="code-example">def transform(data):

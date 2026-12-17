@@ -16,6 +16,8 @@ Whook is a high-performance, self-hosted webhook management system built with **
 - **Modern UI:** Clean, professional interface with Shoelace components
 - **Payload Forwarding:** Route received webhooks to multiple destination URLs
 - **JSON Transformation:** Customize webhook payloads before forwarding
+- **Automatic Retries:** Transient delivery failures (timeouts, 429, 5xx) are retried with exponential backoff
+- **Resend Failed Requests:** Re-queue any failed delivery from the UI with one click
 - **Self-Hosted:** Full control over your data and environment
 
 ## 🚀 Quick Start
@@ -110,7 +112,15 @@ See [GOOGLE_OAUTH_SETUP.md](GOOGLE_OAUTH_SETUP.md) for step-by-step instructions
 1. Click on a webhook from the dashboard
 2. View incoming requests in real-time
 3. Click any request to see headers and body
-4. Use "Copy cURL" to replay the request
+4. Use "Copy cURL" to replay the request into the capture URL
+
+### Resending Failed Requests
+
+1. Filter the request list by "Forward failed" (or open any failed request)
+2. Click the **resend** icon on the failed row, or the **Resend** button in the details pane
+3. The original headers/body/query/method are re-queued using the webhook's **current** destinations and transform script
+
+A new request row records the new outcome; the original failed row stays as history. Delivery retries happen automatically (default: up to 3 attempts, ~1s then ~2s apart, capped at 30s) for timeouts, `429`, and `5xx` responses. Client errors (`4xx` other than `429`) and transform errors are not retried. Tune with `FORWARD_MAX_ATTEMPTS`, `FORWARD_RETRY_BASE_DELAY`, and `FORWARD_RETRY_MAX_DELAY`.
 
 ### Configuring Payload Forwarding
 

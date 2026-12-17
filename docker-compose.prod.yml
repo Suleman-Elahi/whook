@@ -1,0 +1,146 @@
+# Production deployment: app + worker + MariaDB (MySQL) + Redis.
+#
+# Usage:
+#   docker compose -f docker-compose.prod.yml up -d --build
+#   docker compose -f docker-compose.prod.yml logs -f app worker
+#
+# The app is published on host port 8765. Put your own reverse proxy
+# (nginx/caddy/traefik) in front of it for https://webhooks.inkliksites.com.
+# The app trusts X-Forwarded-* headers from private/loopback peers, so the
+# proxy may run on the host or on the whook_internal docker network.
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  # One-shot schema initialisation. app and worker wait for it to finish so
+  # tables exist before either process starts (this repo has no migrations).
+  init:
+    build: .
+    command: ["python", "init_db.py"]
+    env_file: .env
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      mariadb:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - whook_internal
+    restart: "no"
+    healthcheck:
+      disable: true
+    logging: *default-logging
+
+  # FastAPI web app (HTTP + WebSocket)
+  app:
+    build: .
+    command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "5000"]
+    ports:
+      - "8765:5000"
+    env_file: .env
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    networks:
+      - whook_internal
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/healthz', timeout=5)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging: *default-logging
+
+  # RQ background worker: records webhooks, runs transforms, forwards payloads.
+  # Scale horizontally with: docker compose -f docker-compose.prod.yml up -d --scale worker=2
+  worker:
+    build: .
+    command: ["python", "worker.py"]
+    env_file: .env
+    environment:
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    networks:
+      - whook_internal
+    restart: unless-stopped
+    healthcheck:
+      disable: true
+    logging: *default-logging
+
+  # MySQL-compatible database, tuned for a small/medium self-hosted workload.
+  mariadb:
+    image: mariadb:11
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+      - --skip-name-resolve
+      - --performance-schema=OFF
+      - --max-connections=200
+      - --innodb-buffer-pool-size=${MYSQL_BUFFER_POOL_SIZE:-256M}
+      - --innodb-log-file-size=128M
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: webhooks_db
+      MYSQL_USER: webhook_user
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+    volumes:
+      - whook_mariadb_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    networks:
+      - whook_internal
+    restart: unless-stopped
+    logging: *default-logging
+
+  # Redis: RQ queue + pub/sub for live WebSocket updates.
+  # noeviction is required - queue entries must never be evicted.
+  redis:
+    image: redis:7-alpine
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --appendfsync
+      - everysec
+      - --save
+      - ""
+      - --maxmemory-policy
+      - noeviction
+    volumes:
+      - whook_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - whook_internal
+    restart: unless-stopped
+    logging: *default-logging
+
+volumes:
+  whook_mariadb_data:
+  whook_redis_data:
+
+networks:
+  whook_internal:
+    name: whook_internal
+    driver: bridge

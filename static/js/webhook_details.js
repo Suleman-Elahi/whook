@@ -111,6 +111,7 @@ function addNewRequestToList(data) {
                 ${escapeHtml(String(bodySize))} bytes
             </span>
             ${data.transform_error ? '<sl-badge variant="warning" size="small">transform error</sl-badge>' : ''}
+            ${data.forward_ok === false ? `<sl-icon-button name="arrow-repeat" label="Resend" class="resend-request-btn" onclick="event.stopPropagation(); resendRequest(${Number(data.request_id)}, this)"></sl-icon-button>` : ''}
             <sl-icon-button name="trash" label="Delete" class="delete-request-btn" onclick="event.stopPropagation(); deleteRequest(${Number(data.request_id)})"></sl-icon-button>
         </div>
     `;
@@ -227,6 +228,7 @@ function loadMoreRequests() {
                             ${escapeHtml(String(req.body_length))} bytes
                         </span>
                         ${req.transform_error ? '<sl-badge variant="warning" size="small">transform error</sl-badge>' : ''}
+                        ${req.forward_ok === false ? `<sl-icon-button name="arrow-repeat" label="Resend" class="resend-request-btn" onclick="event.stopPropagation(); resendRequest(${Number(req.id)}, this)"></sl-icon-button>` : ''}
                         <sl-icon-button name="trash" label="Delete" class="delete-request-btn" onclick="event.stopPropagation(); deleteRequest(${Number(req.id)})"></sl-icon-button>
                     </div>
                 `;
@@ -263,11 +265,20 @@ function loadMoreRequests() {
         });
 }
 
-// Initialize load more button
+// Initialize load more + resend buttons
 document.addEventListener('DOMContentLoaded', function() {
     const loadMoreBtn = document.getElementById('load-more-btn');
     if (loadMoreBtn) {
         loadMoreBtn.addEventListener('click', loadMoreRequests);
+    }
+
+    const resendBtn = document.getElementById('resend-btn');
+    if (resendBtn) {
+        resendBtn.addEventListener('click', () => {
+            if (currentRequestData && currentRequestData.id) {
+                resendRequest(currentRequestData.id, resendBtn);
+            }
+        });
     }
 });
 
@@ -310,6 +321,12 @@ function updateRequestDetails(data) {
         statusEl.textContent = 'Received';
     }
     
+    // Only offer resend for deliveries that actually failed
+    const resendBtn = document.getElementById('resend-btn');
+    if (resendBtn) {
+        resendBtn.style.display = data.forward_ok === false ? '' : 'none';
+    }
+
     // Convert timestamp to local time
     let displayTimestamp = data.timestamp || 'N/A';
     if (data.timestamp) {
@@ -517,6 +534,45 @@ function deleteRequest(requestId) {
     .catch(error => {
         console.error('Error deleting request:', error);
     });
+}
+
+// Resend a stored request (re-queues it through the webhook's current settings)
+function resendRequest(requestId, sourceBtn) {
+    if (!requestId) return;
+
+    const detailBtn = document.getElementById('resend-btn');
+    const setBusy = (btn, busy) => {
+        if (!btn) return;
+        btn.disabled = busy;
+        if ('loading' in btn) btn.loading = busy;
+    };
+    setBusy(sourceBtn, true);
+    setBusy(detailBtn, true);
+
+    const feedback = (html) => {
+        if (!detailBtn) return;
+        detailBtn.innerHTML = html;
+        setTimeout(() => {
+            detailBtn.innerHTML = '<sl-icon slot="prefix" name="arrow-repeat"></sl-icon>Resend';
+            setBusy(detailBtn, false);
+        }, 2000);
+    };
+
+    fetch(`/resend/${Number(requestId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+    })
+    .then(async response => {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+        feedback('<sl-icon slot="prefix" name="check-circle"></sl-icon>Queued');
+    })
+    .catch(error => {
+        console.error('Error resending request:', error);
+        feedback('<sl-icon slot="prefix" name="exclamation-circle"></sl-icon>Failed');
+    })
+    .finally(() => setBusy(sourceBtn, false));
 }
 
 // Filter functionality

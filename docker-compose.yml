@@ -47,6 +47,9 @@ services:
       - REDIS_URL=redis://whook_redis:6379/0
       - FORWARD_TIMEOUT_SECONDS=${FORWARD_TIMEOUT_SECONDS:-10}
       - TRANSFORM_TIMEOUT_SECONDS=${TRANSFORM_TIMEOUT_SECONDS:-5}
+      - FORWARD_MAX_ATTEMPTS=${FORWARD_MAX_ATTEMPTS:-3}
+      - FORWARD_RETRY_BASE_DELAY=${FORWARD_RETRY_BASE_DELAY:-1.0}
+      - FORWARD_RETRY_MAX_DELAY=${FORWARD_RETRY_MAX_DELAY:-30}
     depends_on:
       whook_redis:
         condition: service_healthy

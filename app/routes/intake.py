@@ -72,7 +72,8 @@ async def handle_webhook(path: str, request: Request):
             body_text,
             query_params,
             request.method,
-            job_timeout=120,
+            # Leave room for per-destination retries with backoff (see worker.py).
+            job_timeout=400,
             result_ttl=3600,
             failure_ttl=86400,
         )

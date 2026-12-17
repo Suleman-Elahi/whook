@@ -185,8 +185,9 @@ async def index(request: Request):
     except Exception as e:
         raise HTTPException(status_code=500, detail="Failed to load dashboard")
     return templates.TemplateResponse(
+        request,
         "index.html",
-        {"request": request, "webhooks": data["webhooks"], "total_24h": data["total_24h"], "user": user, "q": q},
+        {"webhooks": data["webhooks"], "total_24h": data["total_24h"], "user": user, "q": q},
     )
 
 
@@ -375,9 +376,9 @@ async def delete_all_webhooks(request: Request):
 
 def _render_settings(request: Request, user: dict, webhook, destinations: str, error: str | None = None, status: int = 200):
     return templates.TemplateResponse(
+        request,
         "settings.html",
         {
-            "request": request,
             "webhook": {"id": webhook.id, "url": webhook.url, "name": webhook.name, "status": webhook.status},
             "destinations": destinations,
             "saved_script": webhook.transformation_script or "",
@@ -499,9 +500,9 @@ async def show_webhook(path: str, request: Request):
         raise HTTPException(status_code=404, detail="Webhook not found")
 
     return templates.TemplateResponse(
+        request,
         "webhook_details.html",
         {
-            "request": request,
             "webhook": data["webhook"],
             "requests": data["requests"],
             "total_requests": data["total_requests"],
@@ -603,6 +604,7 @@ async def show_request(request_id: int, request: Request, db: Session = Depends(
 
     return JSONResponse(
         {
+            "id": req.id,
             "headers": headers,
             "body": req.body,
             "query_params": query_params,
@@ -613,6 +615,73 @@ async def show_request(request_id: int, request: Request, db: Session = Depends(
             "response_ms": req.response_ms,
             "transform_error": req.transform_error,
         }
+    )
+
+
+@router.post("/resend/{request_id}")
+async def resend_request(request_id: int, request: Request):
+    """Re-queue a stored webhook request (e.g. one whose forwarding failed).
+
+    Reprocessing uses the original headers/body/query/method, but the webhook's
+    current destinations and transform script. The worker writes a new request
+    row for the new outcome; the original row is kept as history.
+    """
+    user = require_auth(request)
+    require_json(request)
+    from app.core import queue
+
+    db = SessionLocal()
+    try:
+        req = db.get(WebhookRequest, request_id)
+        if not req:
+            raise HTTPException(status_code=404, detail="Request not found")
+
+        webhook = (
+            db.query(Webhook)
+            .filter(Webhook.id == req.webhook_id, Webhook.user_id == user["id"])
+            .first()
+        )
+        if not webhook:
+            raise HTTPException(status_code=403, detail="Forbidden")
+
+        try:
+            headers = json.loads(req.headers)
+        except (json.JSONDecodeError, TypeError):
+            headers = {}
+        if not isinstance(headers, dict):
+            headers = {}
+        try:
+            query_params = json.loads(req.query_params) if req.query_params else {}
+        except (json.JSONDecodeError, TypeError):
+            query_params = {}
+        if not isinstance(query_params, dict):
+            query_params = {}
+
+        webhook_id = webhook.id
+        body = req.body or ""
+        method = req.method or "POST"
+    finally:
+        db.close()
+
+    try:
+        job = queue.enqueue(
+            "worker.process_webhook_in_background",
+            webhook_id,
+            headers,
+            body,
+            query_params,
+            method,
+            # Leave room for per-destination retries with backoff (see worker.py).
+            job_timeout=400,
+            result_ttl=3600,
+            failure_ttl=86400,
+        )
+    except Exception:
+        raise HTTPException(status_code=503, detail="Failed to re-queue request, please retry")
+
+    return JSONResponse(
+        {"message": "Request re-queued for delivery", "job_id": job.id, "status": "queued"},
+        status_code=202,
     )
 
 

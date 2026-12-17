@@ -84,6 +84,9 @@
                             {% if req.transform_error %}
                             <sl-badge variant="warning" size="small" title="{{ req.transform_error }}">transform error</sl-badge>
                             {% endif %}
+                            {% if req.forward_ok is false %}
+                            <sl-icon-button name="arrow-repeat" label="Resend" class="resend-request-btn" onclick="event.stopPropagation(); resendRequest({{ req.id }}, this)"></sl-icon-button>
+                            {% endif %}
                             <sl-icon-button name="trash" label="Delete" class="delete-request-btn" onclick="event.stopPropagation(); deleteRequest({{ req.id }})"></sl-icon-button>
                         </div>
                     </div>
@@ -144,7 +147,7 @@
                 <span id="transform-error-text"></span>
             </div>
 
-            <!-- Tabs with Copy cURL button -->
+            <!-- Tabs with Resend / Copy cURL actions -->
             <div class="tabs-wrapper">
                 <sl-tab-group id="detail-tabs">
                     <sl-tab slot="nav" panel="body" active>
@@ -224,10 +227,16 @@
                         </div>
                     </sl-tab-panel>
                 </sl-tab-group>
-                <sl-button variant="text" size="small" id="copy-curl-btn" class="copy-curl-btn">
-                    <sl-icon slot="prefix" name="terminal"></sl-icon>
-                    Copy cURL
-                </sl-button>
+                <div class="detail-actions">
+                    <sl-button variant="primary" size="small" id="resend-btn" style="display: none;">
+                        <sl-icon slot="prefix" name="arrow-repeat"></sl-icon>
+                        Resend
+                    </sl-button>
+                    <sl-button variant="text" size="small" id="copy-curl-btn" class="copy-curl-btn">
+                        <sl-icon slot="prefix" name="terminal"></sl-icon>
+                        Copy cURL
+                    </sl-button>
+                </div>
             </div>
         </main>
     </div>

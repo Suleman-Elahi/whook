@@ -26,7 +26,7 @@ async def login_page(request: Request):
     if user:
         return RedirectResponse(url="/")
     
-    return templates.TemplateResponse("login.html", {"request": request})
+    return templates.TemplateResponse(request, "login.html")
 
 
 @router.get("/auth/google")

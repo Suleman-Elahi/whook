@@ -165,6 +165,8 @@ webhook = Webhook(
 - `POST /{path}` - Receive webhook
 - `GET /{path}` - View webhook details
 - `GET /settings/{id}` - Webhook settings
+- `POST /resend/{request_id}` - Re-queue a stored (failed) request; ownership checked
+- `GET /webhook/request/{request_id}` - Stored request detail (headers/body/outcome)
 
 #### websocket.py
 - WebSocket connection management
@@ -227,9 +229,9 @@ worker.py: process_webhook_in_background()
     ↓
 Run transform in an isolated child process (5s timeout) → transform_error on failure
     ↓
-Forward synchronously to destinations (no credential headers, no redirects)
+Forward synchronously to destinations (no credential headers, no redirects); retry transient failures (429/5xx/timeouts) with exponential backoff
     ↓
-Save request row WITH the real outcome (status_code, forward_ok, response_ms)
+Save request row WITH the real outcome (status_code, forward_ok, response_ms); a manual resend re-queues the stored payload and writes a new row
     ↓
 Publish to Redis pub/sub (includes owner user_id)
     ↓
@@ -375,6 +377,11 @@ REDIRECT_URI=http://localhost:5000/auth/callback
 
 # Data Retention
 WEBHOOK_RETENTION_DAYS=30
+
+# Delivery retries (transient failures: timeouts, 429, 5xx)
+FORWARD_MAX_ATTEMPTS=3
+FORWARD_RETRY_BASE_DELAY=1.0
+FORWARD_RETRY_MAX_DELAY=30
 ```
 
 ### Accessing Configuration

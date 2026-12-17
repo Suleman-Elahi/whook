@@ -3,6 +3,7 @@ import logging
 import multiprocessing as mp
 import os
 import queue as queue_module
+import random
 import time
 from datetime import datetime, timezone
 
@@ -28,6 +29,15 @@ DB_MAX_OVERFLOW = int(os.getenv('DB_MAX_OVERFLOW', '10'))
 FORWARD_TIMEOUT = int(os.getenv('FORWARD_TIMEOUT_SECONDS', '10'))
 TRANSFORM_TIMEOUT = int(os.getenv('TRANSFORM_TIMEOUT_SECONDS', '5'))
 MAX_TRANSFORM_OUTPUT = 1024 * 1024  # 1 MiB cap on transform output
+
+# Transient delivery failures are retried in-process with exponential backoff.
+# Keeping retries here (instead of RQ's Retry) avoids duplicate request rows and
+# duplicate WebSocket notifications for a single delivery.
+FORWARD_MAX_ATTEMPTS = max(1, int(os.getenv('FORWARD_MAX_ATTEMPTS', '3')))
+FORWARD_RETRY_BASE_DELAY = max(0.0, float(os.getenv('FORWARD_RETRY_BASE_DELAY', '1.0')))
+FORWARD_RETRY_MAX_DELAY = max(
+    FORWARD_RETRY_BASE_DELAY, float(os.getenv('FORWARD_RETRY_MAX_DELAY', '30'))
+)
 
 if DATABASE_URL.startswith("sqlite"):
     worker_engine = create_engine(
@@ -101,32 +111,68 @@ def run_transform(script: str, body: str, timeout: int) -> tuple[str, str | None
     return payload, None
 
 
-def forward_to_destination(dest_url, transformed_body, headers, timeout=FORWARD_TIMEOUT):
-    """Forward webhook to a single destination. Returns a real outcome dict."""
-    started = time.monotonic()
-    try:
-        # Never forward credentials/internal headers; never follow redirects
-        # (redirect-following is a classic SSRF amplifier).
-        forward_headers = {
-            k: v for k, v in headers.items()
-            if k.lower() not in SENSITIVE_HEADERS | {'host', 'content-length'}
-        }
-        if 'content-type' not in [k.lower() for k in forward_headers.keys()]:
-            forward_headers['Content-Type'] = 'application/json'
+def _is_retryable(status_code: int | None) -> bool:
+    """429 (rate limited) and 5xx are transient; other 4xx are client errors."""
+    return status_code == 429 or (status_code is not None and 500 <= status_code < 600)
 
-        resp = requests.post(
-            dest_url, data=transformed_body, headers=forward_headers,
-            timeout=timeout, allow_redirects=False,
+
+def forward_to_destination(dest_url, transformed_body, headers, timeout=FORWARD_TIMEOUT):
+    """Forward to one destination, retrying transient failures with backoff.
+
+    Returns a real outcome dict, including the number of attempts it took.
+    response_ms is end-to-end time (including backoff delays between attempts).
+    """
+    started = time.monotonic()
+
+    # Never forward credentials/internal headers; never follow redirects
+    # (redirect-following is a classic SSRF amplifier).
+    forward_headers = {
+        k: v for k, v in headers.items()
+        if k.lower() not in SENSITIVE_HEADERS | {'host', 'content-length'}
+    }
+    if 'content-type' not in [k.lower() for k in forward_headers.keys()]:
+        forward_headers['Content-Type'] = 'application/json'
+
+    last_error = None
+    for attempt in range(1, FORWARD_MAX_ATTEMPTS + 1):
+        try:
+            resp = requests.post(
+                dest_url, data=transformed_body, headers=forward_headers,
+                timeout=timeout, allow_redirects=False,
+            )
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            if 200 <= resp.status_code < 300:
+                if attempt > 1:
+                    logger.info(f"Forward to {dest_url} succeeded on attempt {attempt}")
+                return {'url': dest_url, 'status': resp.status_code, 'success': True,
+                        'response_ms': elapsed_ms, 'attempts': attempt}
+
+            last_error = f"HTTP {resp.status_code}"
+            if not _is_retryable(resp.status_code) or attempt == FORWARD_MAX_ATTEMPTS:
+                logger.error(f"Forward failed: {dest_url} - {last_error} (attempt {attempt})")
+                return {'url': dest_url, 'status': resp.status_code, 'error': last_error,
+                        'success': False, 'response_ms': elapsed_ms, 'attempts': attempt}
+        except requests.RequestException as e:
+            elapsed_ms = int((time.monotonic() - started) * 1000)
+            last_error = str(e)[:500]
+            if attempt == FORWARD_MAX_ATTEMPTS:
+                logger.error(f"Forward failed: {dest_url} - {last_error} (attempt {attempt})")
+                return {'url': dest_url, 'error': last_error, 'success': False,
+                        'response_ms': elapsed_ms, 'attempts': attempt}
+
+        # 1s, 2s, 4s... capped, plus up to 25% jitter to avoid lockstep retries.
+        delay = min(FORWARD_RETRY_BASE_DELAY * (2 ** (attempt - 1)), FORWARD_RETRY_MAX_DELAY)
+        delay += delay * random.uniform(0, 0.25)
+        logger.warning(
+            f"Forward to {dest_url} failed ({last_error}); retrying in {delay:.1f}s "
+            f"(attempt {attempt + 1}/{FORWARD_MAX_ATTEMPTS})"
         )
-        elapsed_ms = int((time.monotonic() - started) * 1000)
-        ok = 200 <= resp.status_code < 300
-        return {'url': dest_url, 'status': resp.status_code, 'success': ok,
-                'response_ms': elapsed_ms}
-    except requests.RequestException as e:
-        elapsed_ms = int((time.monotonic() - started) * 1000)
-        logger.error(f"Forward failed: {dest_url} - {e}")
-        return {'url': dest_url, 'error': str(e)[:500], 'success': False,
-                'response_ms': elapsed_ms}
+        time.sleep(delay)
+
+    # Defensive fallback; the loop returns on the final attempt in all branches.
+    return {'url': dest_url, 'error': last_error or 'unknown error', 'success': False,
+            'response_ms': int((time.monotonic() - started) * 1000),
+            'attempts': FORWARD_MAX_ATTEMPTS}
 
 
 def process_webhook_in_background(webhook_id, headers, body, query_params=None, method="POST"):
